@@ -49,7 +49,11 @@ TOOL_DEFINITIONS = [
             "à un lieu précis) — recoupements, pratiques générales, résultats de recherches web "
             "ponctuelles. Utiliser doc_type='connaissance_trois_tiers' pour un savoir issu de la "
             "base de connaissances publique du réseau Trois-Tiers (méthodes, dispositifs, cadres "
-            "juridiques ou de financement, ressources du réseau). Utiliser les autres doc_type "
+            "juridiques ou de financement, ressources du réseau). Utiliser doc_type='connaissance_movilab' "
+            "pour le savoir pratique du wiki Movilab (guides, baux et cadres juridiques, fiscalité, "
+            "gouvernance, modèles économiques, animation de communauté, communs, récits de lieux) ; "
+            "ces extraits sont sous licence CC BY-SA 4.0 : citer Movilab et le lien de la page. "
+            "Utiliser les autres doc_type "
             "pour retrouver un passage précis dans les interviews, rapports, résumés de datasets "
             "ou de géodonnées déposés. Renvoie les extraits les plus pertinents avec leur source, "
             "pour permettre de citer d'où vient l'information."
@@ -60,7 +64,8 @@ TOOL_DEFINITIONS = [
                 "query": {"type": "string"},
                 "doc_type": {"type": "string",
                              "enum": ["profil_lieu", "interview", "rapport", "dataset_summary", "geodata",
-                                      "connaissance_bibliotheque", "connaissance_trois_tiers"],
+                                      "connaissance_bibliotheque", "connaissance_trois_tiers",
+                                      "connaissance_movilab"],
                              "description": "optionnel, pour restreindre la recherche à un type de source"},
                 "top_k": {"type": "integer", "default": 10},
             },
