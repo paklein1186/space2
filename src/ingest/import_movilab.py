@@ -17,8 +17,8 @@ identifiants sont stables (titre de la page) : relancer l'import met les
 pages à jour au lieu de les dupliquer.
 
 Usage :
-    python -m src.ingest.import_movilab export.xml            # aperçu, n'écrit rien
-    python -m src.ingest.import_movilab export.xml --ecrire   # vectorise et enregistre
+    python -m src.ingest.import_movilab export1.xml [export2.xml …]            # aperçu, n'écrit rien
+    python -m src.ingest.import_movilab export1.xml [export2.xml …] --ecrire   # vectorise et enregistre
 """
 
 from __future__ import annotations
@@ -134,18 +134,20 @@ def wikitexte_en_texte(wikitexte: str) -> str:
         if _LIENS_IGNORES.match(cible):
             return ""
         return (texte_lien or cible).strip()
-    # Liens internes (imbrication simple : les légendes d'images contiennent des liens).
-    for _ in range(3):
+    # Liens externes d'abord : ils se trouvent souvent dans la légende d'une
+    # image ([[Fichier:x.png|thumb|[http://… source]]]), qui ne serait sinon
+    # jamais reconnue comme lien interne.
+    t = re.sub(r"\[(https?://[^\s\]]+)\s+([^\]]+)\]", r"\2", t)
+    t = re.sub(r"\[(https?://[^\s\]]+)\]", "", t)
+    for _ in range(3):   # liens internes, imbrication simple
         t = re.sub(r"\[\[([^\[\]]*)\]\]", lien_interne, t)
-    t = re.sub(r"\[(https?://\S+)\s+([^\]]+)\]", r"\2", t)
-    t = re.sub(r"\[(https?://\S+)\]", "", t)
     # Tableaux : une ligne par cellule.
     t = re.sub(r"^\s*\{\|.*$|^\s*\|\}.*$|^\s*\|-.*$", "", t, flags=re.M)
     t = re.sub(r"^\s*[|!]\s*", "", t, flags=re.M)
     t = re.sub(r"\s*(\|\||!!)\s*", " · ", t)
     t = re.sub(r"^(=+)\s*(.*?)\s*\1\s*$", r"\n\2\n", t, flags=re.M)      # titres
     t = re.sub(r"'{2,}", "", t)                                              # gras / italique
-    t = re.sub(r"^[*#:;]+\s*", "- ", t, flags=re.M)                          # listes
+    t = re.sub(r"^[ \t]*[*#:;]+\s*", "- ", t, flags=re.M)                          # listes
     t = re.sub(r"<br\s*/?>", "\n", t, flags=re.I)
     t = re.sub(r"<[^>]+>", "", t)
     t = html.unescape(t)
@@ -182,12 +184,18 @@ def source_de(titre: str) -> str:
     return f"Movilab — « {titre} » ({url}), licence CC BY-SA 4.0"
 
 
-def preparer(chemin: Path) -> list:
-    pages = []
-    for titre, wikitexte in lire_export(chemin):
-        texte = wikitexte_en_texte(wikitexte)
-        if len(texte) >= LONGUEUR_MIN:
-            pages.append((titre, f"{titre}\n\n{texte}"))
+def preparer(chemins: list) -> list:
+    """Pages retenues de un ou plusieurs fichiers d'export (une page présente
+    dans deux lots n'est gardée qu'une fois)."""
+    pages, vus = [], set()
+    for chemin in chemins:
+        for titre, wikitexte in lire_export(Path(chemin)):
+            if titre in vus:
+                continue
+            vus.add(titre)
+            texte = wikitexte_en_texte(wikitexte)
+            if len(texte) >= LONGUEUR_MIN:
+                pages.append((titre, f"{titre}\n\n{texte}"))
     return pages
 
 
@@ -197,8 +205,8 @@ def main(argv: list) -> None:
     if not argv:
         print(__doc__)
         sys.exit(1)
-    chemin, ecrire = Path(argv[0]), "--ecrire" in argv
-    pages = preparer(chemin)
+    ecrire = "--ecrire" in argv
+    pages = preparer([a for a in argv if a != "--ecrire"])
     total = sum(len(t) for _, t in pages)
     print(f"{len(pages)} pages retenues (≥ {LONGUEUR_MIN} caractères), {total:,} caractères "
           f"(~{total // 4:,} tokens à vectoriser, ~{total // 850:,} extraits)".replace(",", " "))
