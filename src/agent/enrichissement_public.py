@@ -7,7 +7,9 @@ sur des champs publics (voir schema.champ_public). Les notes libres sont
 exclues (aucun marqueur de confidentialité). Un appel Haiku par lieu, ignoré
 tant que les réponses publiques n'ont pas changé.
 
-Usage en masse : python3 -m src.agent.enrichissement_public [--force]"""
+Rattrapage en masse : python3 -m src.agent.enrichissement_public [--tous] [--force]
+Par défaut, les lieux publiés vers Changethegame (flux GET /lieux) seulement ; --tous pour tous les lieux.
+Un lieu sans aucun enrichissement passe d'abord par l'enrichissement complet (interne puis public)."""
 
 from __future__ import annotations
 
@@ -97,24 +99,42 @@ def enrichir_public(store: Store, tiers_lieu_id: str, force: bool = False,
     return True
 
 
-def main(force: bool = False) -> None:
+def main(force: bool = False, tous: bool = False) -> None:
     from dotenv import load_dotenv
 
+    from ..api.public_data import flux_lieux
     from ..db.factory import get_admin_store
+    from .enrichissement import enrich_lieu
 
     load_dotenv()
     store = get_admin_store()
     lieux = store.list_tiers_lieux()
-    faits = 0
+    if not tous:
+        publies = {p["space2_id"] for p in flux_lieux(store)}
+        lieux = [lieu for lieu in lieux if lieu.id in publies]
+    derives = store.get_lieu_derive_batch([lieu.id for lieu in lieux])
+    faits, sans_reponse, echecs = 0, 0, 0
     for lieu in lieux:
         try:
-            if enrichir_public(store, lieu.id, force=force):
+            if lieu.id not in derives:
+                # Jamais enrichi : l'enrichissement complet calcule aussi la synthèse publique.
+                enrich_lieu(store, lieu.id, force=force, nom_lieu=lieu.nom)
+                derive = store.get_lieu_derive(lieu.id)
+                fait = bool(derive and derive.donnees_publiques)
+            else:
+                fait = enrichir_public(store, lieu.id, force=force)
+            if fait:
                 faits += 1
                 print(f"[ok]   {lieu.nom}")
+            elif not reponses_publiques(store, lieu.id):
+                sans_reponse += 1
+                print(f"[vide] {lieu.nom} : aucune réponse publique, rien à présenter")
         except Exception as exc:
+            echecs += 1
             print(f"[fail] {lieu.nom}: {type(exc).__name__}: {exc}")
-    print(f"{faits} synthèse(s) publique(s) calculée(s) sur {len(lieux)} lieu(x).")
+    print(f"{faits} synthèse(s) publique(s) calculée(s) sur {len(lieux)} lieu(x) ; "
+          f"{sans_reponse} sans réponse publique ; {echecs} échec(s).")
 
 
 if __name__ == "__main__":
-    main(force="--force" in sys.argv)
+    main(force="--force" in sys.argv, tous="--tous" in sys.argv)

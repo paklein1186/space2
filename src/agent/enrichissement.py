@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 
 from anthropic import Anthropic
 
@@ -26,6 +27,23 @@ from .usage import log_usage
 from .vectorstore import ChromaStore, get_vectorstore
 
 MODEL = "claude-haiku-4-5"
+
+logger = logging.getLogger(__name__)
+
+
+def rattraper_synthese_publique(store: Store, tiers_lieu_id: str) -> bool:
+    """Synthèse PUBLIQUE (la seule qui sorte vers l'API et Changethegame) : à jour après chaque passage
+    d'enrichissement, même quand la synthèse interne n'a pas bougé. Elle a sa propre empreinte : l'appel ne
+    coûte rien quand elle est déjà à jour, et rattrape une synthèse publique manquante ou un échec passé —
+    sans ça, un lieu dont la synthèse interne était déjà calculée restait indéfiniment sans présentation
+    dans Changethegame (« fiche en cours de complétion »). Ne fait jamais échouer l'enrichissement interne ;
+    l'échec est journalisé, puis retenté au prochain passage. Renvoie True si elle a été (re)calculée."""
+    from .enrichissement_public import enrichir_public
+    try:
+        return enrichir_public(store, tiers_lieu_id)
+    except Exception:
+        logger.exception("Synthèse publique impossible pour le lieu %s", tiers_lieu_id)
+        return False
 PROMPT_VERSION = "enrichissement-v3"
 
 CHAMPS_DERIVES = [
@@ -144,6 +162,7 @@ def enrich_lieu(store: Store, tiers_lieu_id: str, force: bool = False, nom_lieu:
     source_hash = compute_source_hash(par_contributeur, notes)
     existing = store.get_lieu_derive(tiers_lieu_id)
     if existing and existing.source_hash == source_hash and not force:
+        rattraper_synthese_publique(store, tiers_lieu_id)
         return existing, False  # rien de nouveau depuis le dernier enrichissement
 
     prompt = PROMPT_TEMPLATE.format(
@@ -191,11 +210,5 @@ def enrich_lieu(store: Store, tiers_lieu_id: str, force: bool = False, nom_lieu:
     )
     store.save_lieu_derive(lieu_derive)
     _embed_profil(tiers_lieu_id, nom_lieu, profil_texte, embedder, vectorstore)
-    try:
-        # Synthèse publique (sortie vers l'API/ctg) : ne doit jamais faire
-        # échouer l'enrichissement interne, déjà écrit à ce stade.
-        from .enrichissement_public import enrichir_public
-        enrichir_public(store, tiers_lieu_id)
-    except Exception:
-        pass
+    rattraper_synthese_publique(store, tiers_lieu_id)
     return lieu_derive, True
