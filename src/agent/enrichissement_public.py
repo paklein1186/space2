@@ -7,7 +7,7 @@ sur des champs publics (voir schema.champ_public). Les notes libres sont
 exclues (aucun marqueur de confidentialité). Un appel Haiku par lieu, ignoré
 tant que les réponses publiques n'ont pas changé.
 
-Rattrapage en masse : python3 -m src.agent.enrichissement_public [--tous] [--force]
+Rattrapage en masse : python3 -m src.agent.enrichissement_public [--tous] [--force] [--max N]
 Par défaut, les lieux publiés vers Changethegame (flux GET /lieux) seulement ; --tous pour tous les lieux.
 Un lieu sans aucun enrichissement passe d'abord par l'enrichissement complet (interne puis public)."""
 
@@ -99,7 +99,8 @@ def enrichir_public(store: Store, tiers_lieu_id: str, force: bool = False,
     return True
 
 
-def main(force: bool = False, tous: bool = False) -> None:
+def main(force: bool = False, tous: bool = False, maximum: Optional[int] = None) -> None:
+    """`maximum` plafonne les calculs réels d'un passage (tâche planifiée) ; le reste attend le suivant."""
     from dotenv import load_dotenv
 
     from ..api.public_data import flux_lieux
@@ -113,16 +114,21 @@ def main(force: bool = False, tous: bool = False) -> None:
         publies = {p["space2_id"] for p in flux_lieux(store)}
         lieux = [lieu for lieu in lieux if lieu.id in publies]
     derives = store.get_lieu_derive_batch([lieu.id for lieu in lieux])
-    faits, sans_reponse, echecs = 0, 0, 0
+    faits, sans_reponse, echecs, travaux = 0, 0, 0, 0
     for lieu in lieux:
+        if maximum is not None and travaux >= maximum:
+            print(f"Plafond de {maximum} atteint : la suite au prochain passage.")
+            break
         try:
             if lieu.id not in derives:
+                travaux += 1
                 # Jamais enrichi : l'enrichissement complet calcule aussi la synthèse publique.
                 enrich_lieu(store, lieu.id, force=force, nom_lieu=lieu.nom)
                 derive = store.get_lieu_derive(lieu.id)
                 fait = bool(derive and derive.donnees_publiques)
             else:
                 fait = enrichir_public(store, lieu.id, force=force)
+                travaux += int(fait)
             if fait:
                 faits += 1
                 print(f"[ok]   {lieu.nom}")
@@ -131,10 +137,13 @@ def main(force: bool = False, tous: bool = False) -> None:
                 print(f"[vide] {lieu.nom} : aucune réponse publique, rien à présenter")
         except Exception as exc:
             echecs += 1
+            travaux += 1
             print(f"[fail] {lieu.nom}: {type(exc).__name__}: {exc}")
     print(f"{faits} synthèse(s) publique(s) calculée(s) sur {len(lieux)} lieu(x) ; "
           f"{sans_reponse} sans réponse publique ; {echecs} échec(s).")
 
 
 if __name__ == "__main__":
-    main(force="--force" in sys.argv, tous="--tous" in sys.argv)
+    arguments = sys.argv[1:]
+    plafond = int(arguments[arguments.index("--max") + 1]) if "--max" in arguments else None
+    main(force="--force" in arguments, tous="--tous" in arguments, maximum=plafond)
