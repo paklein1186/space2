@@ -162,6 +162,12 @@ def _extraire_depuis_octets(contenu: bytes, suffix: str) -> str:
         return extract_text(Path(tmp.name))
 
 
+def _telecharger_public(url: str) -> tuple:
+    """(octets, type de contenu, url finale) : http(s) vers un site public, redirections vérifiées, 8 Mo au plus."""
+    from ..api.bibliotheque_api import telecharger
+    return telecharger(url)
+
+
 def _texte_brut_url(url: str) -> str:
     """Texte brut d'une URL, paragraphes déjà séparés par une ligne vide, quel
     que soit son type de contenu réel : PDF/docx via l'extraction dédiée
@@ -174,22 +180,23 @@ def _texte_brut_url(url: str) -> str:
     de l'ajout à la base de connaissances, saturant l'API d'embedding et le
     stockage vectoriel pendant de longues minutes pour un résultat inutilisable."""
     url = _normaliser_url(url)
-    response = requests.get(url, timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT})
-    response.raise_for_status()
-    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    # Téléchargement sûr (même garde que la bibliothèque, src/api/bibliotheque_api.telecharger) : http(s) vers un
+    # site PUBLIC seulement, redirections vérifiées une à une, 8 Mo au plus. Sans elle, un lien donné à l'agent
+    # (analyser_lien, rechercher_web) pouvait lui faire lire une adresse du réseau interne du serveur.
+    contenu, content_type, url = _telecharger_public(url)
     chemin = url.split("?")[0].lower()
 
     if content_type == "application/pdf" or chemin.endswith(".pdf"):
-        return _extraire_depuis_octets(response.content, ".pdf")
+        return _extraire_depuis_octets(contenu, ".pdf")
     if content_type == DOCX_CONTENT_TYPE or chemin.endswith(".docx"):
-        return _extraire_depuis_octets(response.content, ".docx")
+        return _extraire_depuis_octets(contenu, ".docx")
     if content_type and not (content_type.startswith("text/") or content_type == "application/xhtml+xml"):
         raise ValueError(
             f"Type de contenu non pris en charge pour ce lien ({content_type or 'inconnu'}) — "
             "formats gérés : page web, PDF, docx. Pour un autre format, déposez le fichier directement."
         )
 
-    soup = BeautifulSoup(response.text, "html.parser")
+    soup = BeautifulSoup(contenu.decode("utf-8", errors="replace"), "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "noscript"]):
         tag.decompose()
     texte = soup.get_text(separator="\n")

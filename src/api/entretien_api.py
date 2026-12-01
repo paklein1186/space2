@@ -297,13 +297,44 @@ def repondre(store, user_id: str, conv_id: str, texte: str, fabrique_agent: Call
         raise ValueError("message vide ou trop long")
     conv = _conversation_a_soi(store, user_id, conv_id)
     agent = fabrique_agent(store, conv, user_id)
+    avant = _completion(agent)
     reponse = agent.send(texte)
     historique = list(conv.get("historique") or []) + [{"role": "user", "texte": texte},
                                                       {"role": "assistant", "texte": reponse}]
     conversations_du_store(store).maj(conv_id, {"messages": agent.messages, "historique": historique})
     conv.update(historique=historique)
     lieu = _lieu_par_id(store, conv["tiers_lieu_id"])
-    return _vue(conv, lieu.nom if lieu else None, _completion(agent), choix_rapide(agent))
+    apres = _completion(agent)
+    _notifier_mi_chemin(store, conv, avant, apres, lieu.nom if lieu else None)
+    return _vue(conv, lieu.nom if lieu else None, apres, choix_rapide(agent))
+
+
+def _notifier_mi_chemin(store, conv: dict, avant: Optional[dict], apres: Optional[dict], nom_lieu: Optional[str]) -> None:
+    """Comme l'app (_maj_completion) : un e-mail à l'équipe quand une campagne franchit 50 % PENDANT ce tour.
+    Jamais d'erreur remontée : la notification ne doit pas faire échouer la réponse."""
+    try:
+        if not conv.get("campagne_id") or not apres or apres.get("pourcentage", 0) < 50:
+            return
+        if avant and avant.get("pourcentage", 0) >= 50:
+            return
+        from src.notifications import notifier_mi_chemin_campagne
+        from src.questionnaire.schema import get_field
+        campagne = next((c for c in store.get_active_campagnes_prioritaires() if c.id == conv["campagne_id"]), None)
+        if campagne is None:
+            return
+        answers = store.get_answers(conv["tiers_lieu_id"], conv["contributeur_id"])
+        reponses = []
+        for champ_id in campagne.champ_ids or []:
+            valeur = answers.get(champ_id)
+            if valeur in (None, "") or champ_id.startswith("libre::"):
+                continue
+            champ = get_field(champ_id)
+            reponses.append((champ.label if champ else champ_id, valeur))
+        notifier_mi_chemin_campagne(nom_lieu=nom_lieu or "?", role_label=ROLE_LABELS.get(conv["role"], conv["role"]),
+                                    campagne_titre=campagne.titre, pourcentage=apres["pourcentage"], reponses=reponses)
+    except Exception:
+        import logging
+        logging.getLogger("space2.entretien").exception("Notification de mi-parcours impossible")
 
 
 def lister(store, user_id: str) -> list:
@@ -343,6 +374,7 @@ def repondre_choix(store, user_id: str, conv_id: str, champ_id: str, valeur,
     if not attendu or attendu["champ_id"] != champ_id:
         raise ValueError("cette question n'est plus en attente")
     valeur = _valeur_valide(attendu, valeur)
+    avant = _completion(agent)
     agent.tool_handler.execute("save_answer", {"champ_id": champ_id, "valeur": valeur})
     if isinstance(valeur, list):
         affiche = ", ".join(valeur)
@@ -356,4 +388,151 @@ def repondre_choix(store, user_id: str, conv_id: str, champ_id: str, valeur,
     conversations_du_store(store).maj(conv_id, {"messages": agent.messages, "historique": historique})
     conv.update(historique=historique)
     lieu = _lieu_par_id(store, conv["tiers_lieu_id"])
-    return _vue(conv, lieu.nom if lieu else None, _completion(agent), choix_rapide(agent))
+    apres = _completion(agent)
+    _notifier_mi_chemin(store, conv, avant, apres, lieu.nom if lieu else None)
+    return _vue(conv, lieu.nom if lieu else None, apres, choix_rapide(agent))
+
+
+# -- Enquêtes (campagnes) proposées à l'ouverture -------------------------------------
+
+def _contexte_court(campagne) -> str:
+    """Comme l'app (_contexte_court_campagne) : première phrase de la description, puis la date de fin."""
+    import re
+    description = (campagne.description or "").strip()
+    phrase = re.split(r"(?<=[.!?])\s|\n", description, maxsplit=1)[0].strip() if description else ""
+    if len(phrase) > 160:
+        phrase = phrase[:157].rsplit(" ", 1)[0] + "…"
+    return phrase
+
+
+def campagnes(store, lieu_id: Optional[str] = None) -> list:
+    """Enquêtes actives, et pour un lieu donné : déjà entamée ACTIVEMENT par ce lieu (au moins une réponse
+    marquée de cette campagne, comme _campagne_en_cours_pour_lieu de l'app) et sa progression."""
+    from src.questionnaire.resolver import campagne_completion_stats
+    actives = store.get_active_campagnes_prioritaires()
+    entamees, reponses = set(), {}
+    if lieu_id and _lieu_par_id(store, lieu_id) is not None:
+        entamees = store.get_campagne_ids_entames(lieu_id) or set()
+        if entamees:
+            reponses = store.get_answers(lieu_id)
+    sortie = []
+    for c in actives:
+        stats = campagne_completion_stats(reponses, c.champ_ids) if c.id in entamees else None
+        sortie.append({"code": c.code or c.id, "titre": c.titre, "contexte": _contexte_court(c),
+                       "date_fin": str(c.date_fin)[:10] if c.date_fin else None,
+                       "entamee": bool(stats and stats.get("repondus", 0) > 0), "progression": stats})
+    return sortie
+
+
+# -- Sources transmises pendant l'entretien (document, lien, texte collé) -------------
+# Même pipeline que le panneau « Transmettre une source » de l'app (_transmettre_source_entretien) :
+# le texte est extrait (rien n'est conservé, ni le fichier ni son texte brut), résumé par un appel léger
+# (web_crawl.extraire_essentiel), puis remis à l'agent comme un tour de conversation ; l'agent range
+# lui-même ce qui est utile (save_answer, notes). Limites : 8 Mo, PDF / docx / txt / md, signature du
+# fichier vérifiée, archive docx plafonnée, liens vers des sites publics seulement, 10 sources par
+# personne et par jour.
+
+MAX_SOURCES_PAR_JOUR = 10
+MAX_TEXTE_COLLE = 50_000
+MAX_DOCX_DECOMPRESSE = 60 * 1024 * 1024
+_sources_du_jour: dict = {}
+
+
+def _compter_source(user_id: str, maintenant: Optional[float] = None) -> None:
+    maintenant = time.time() if maintenant is None else maintenant
+    with _verrou:
+        recents = [t for t in _sources_du_jour.get(user_id, []) if maintenant - t < 86_400]
+        if len(recents) >= MAX_SOURCES_PAR_JOUR:
+            _sources_du_jour[user_id] = recents
+            raise ValueError(f"limite atteinte : {MAX_SOURCES_PAR_JOUR} sources par jour")
+        recents.append(maintenant)
+        _sources_du_jour[user_id] = recents
+
+
+def _verifier_octets(octets: bytes, suffixe: str) -> None:
+    import io
+    import zipfile
+    if suffixe == ".pdf" and not octets.startswith(b"%PDF"):
+        raise ValueError("ce fichier n'est pas un PDF")
+    if suffixe == ".docx":
+        if not octets.startswith(b"PK\x03\x04"):
+            raise ValueError("ce fichier n'est pas un document Word (docx)")
+        try:
+            with zipfile.ZipFile(io.BytesIO(octets)) as z:
+                if sum(i.file_size for i in z.infolist()) > MAX_DOCX_DECOMPRESSE:
+                    raise ValueError("document trop volumineux une fois ouvert")
+        except zipfile.BadZipFile:
+            raise ValueError("document Word illisible")
+    if suffixe in (".txt", ".md") and b"\x00" in octets[:4096]:
+        raise ValueError("ce fichier n'est pas un texte")
+
+
+def texte_de_la_source(*, nature: str, fichier_nom: Optional[str] = None, fichier_base64: Optional[str] = None,
+                       url: Optional[str] = None, texte: Optional[str] = None, session=None) -> tuple:
+    """(texte brut, libellé de la source pour l'agent, libellé affiché dans la conversation)."""
+    import base64
+    from src.api import bibliotheque_api as bib
+    if nature == "document":
+        nom = " ".join((fichier_nom or "").split())[:200]
+        suffixe = ("." + nom.rsplit(".", 1)[-1].lower()) if "." in nom else ""
+        if suffixe not in bib.SUFFIXES_DOCUMENTS:
+            raise ValueError("format accepté : PDF, docx, txt ou md")
+        try:
+            octets = base64.b64decode(fichier_base64 or "", validate=True)
+        except Exception:
+            raise ValueError("fichier illisible")
+        if not octets:
+            raise ValueError("fichier vide")
+        if len(octets) > bib.MAX_OCTETS:
+            raise ValueError("document trop lourd (8 Mo au plus)")
+        _verifier_octets(octets, suffixe)
+        return bib._texte_document(octets, suffixe), f"le document déposé « {nom} »", f"📎 Document transmis : {nom}"
+    if nature == "lien":
+        adresse = (url or "").strip()[:2000]
+        if not adresse:
+            raise ValueError("lien manquant")
+        import requests
+        try:
+            brut = bib.texte_du_lien(adresse, session)
+        except requests.RequestException:
+            raise ValueError("ce lien n'a pas pu être lu (site injoignable ou page introuvable)")
+        return brut, f"le lien {adresse}", f"🔗 Lien transmis : {adresse}"
+    if nature == "texte":
+        contenu = (texte or "").strip()
+        if not contenu:
+            raise ValueError("texte vide")
+        return contenu[:MAX_TEXTE_COLLE], "un texte collé par le répondant", "📋 Texte transmis"
+    raise ValueError("nature inconnue : document, lien ou texte")
+
+
+def transmettre_source(store, user_id: str, conv_id: str, *, nature: str, fichier_nom: Optional[str] = None,
+                       fichier_base64: Optional[str] = None, url: Optional[str] = None, texte: Optional[str] = None,
+                       fabrique_agent: Callable = _agent_par_defaut, extraire: Optional[Callable] = None,
+                       session=None) -> dict:
+    conv = _conversation_a_soi(store, user_id, conv_id)
+    _compter_source(user_id)
+    brut, source_label, label_affiche = texte_de_la_source(
+        nature=nature, fichier_nom=fichier_nom, fichier_base64=fichier_base64, url=url, texte=texte, session=session)
+    lieu = _lieu_par_id(store, conv["tiers_lieu_id"])
+    nom_lieu = lieu.nom if lieu else "?"
+    if not (brut or "").strip():
+        raise ValueError("aucun texte lisible dans cette source (un PDF scanné n'est pas lu)")
+    if extraire is None:
+        from src.agent.web_crawl import extraire_essentiel as extraire
+    resume = extraire(store, conv["tiers_lieu_id"], nom_lieu, brut, source_label)
+    agent = fabrique_agent(store, conv, user_id)
+    if not resume:
+        vue = _vue(conv, nom_lieu, _completion(agent), choix_rapide(agent))
+        vue["apport"] = None
+        return vue
+    avant = _completion(agent)
+    reponse = agent.send(f"[Document transmis par le répondant — {source_label}]\n\n{resume}")
+    historique = list(conv.get("historique") or []) + [{"role": "user", "texte": label_affiche},
+                                                      {"role": "assistant", "texte": reponse}]
+    conversations_du_store(store).maj(conv_id, {"messages": agent.messages, "historique": historique})
+    conv.update(historique=historique)
+    apres = _completion(agent)
+    _notifier_mi_chemin(store, conv, avant, apres, nom_lieu)
+    vue = _vue(conv, nom_lieu, apres, choix_rapide(agent))
+    vue["apport"] = {"label": label_affiche, "resume": resume}
+    return vue
