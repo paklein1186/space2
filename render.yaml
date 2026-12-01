@@ -38,3 +38,25 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_KEY
         sync: false
+
+  # Rattrapage nocturne des synthèses PUBLIQUES (seule présentation envoyée à ChangeTheGame) :
+  # sans lui, un lieu publié mais jamais rouvert reste « sans présentation » chez ctg.
+  # N'appelle le modèle que pour les lieux publiés dont les réponses publiques ont changé
+  # (empreinte), au plus 50 par nuit. Les vecteurs vont dans Supabase (pgvector), pas sur le disque.
+  - type: cron
+    name: space2-syntheses-publiques
+    runtime: python
+    schedule: "30 2 * * *"
+    buildCommand: pip install -r requirements-api.txt
+    startCommand: python -m src.agent.enrichissement_public --max 50
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: VOYAGE_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
