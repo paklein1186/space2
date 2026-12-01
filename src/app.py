@@ -2436,11 +2436,9 @@ def administration_tab(store, user_id: str) -> None:
         st.caption(
             "Régénère le résumé, les enjeux, besoins, mots-clés et catégories de chaque lieu à partir "
             "de ses réponses actuelles. Seuls les lieux dont les réponses ont changé depuis le dernier "
-            "enrichissement sont réellement retraités (comparaison par empreinte des réponses) — relancer "
-            "souvent ne coûte donc rien pour les lieux déjà à jour. C'est aussi la seule façon de mettre "
-            "à jour la recherche sémantique de la Bibliothèque : elle est stockée sur le disque local du "
-            "serveur, jamais synchronisée automatiquement — un script lancé depuis un autre ordinateur "
-            "n'y contribue pas, contrairement à ce bouton qui s'exécute ici, sur le serveur de l'app."
+            "enrichissement sont retraités (comparaison par empreinte des réponses, faite pour tous les "
+            "lieux d'un coup avant de commencer). Si la page s'interrompt en cours de route, relancer "
+            "reprend là où elle s'était arrêtée : les lieux déjà refaits sont à jour et ne sont plus comptés."
         )
         force_tous = st.checkbox(
             "Retraiter aussi les lieux déjà à jour (force)", value=False,
@@ -2448,8 +2446,16 @@ def administration_tab(store, user_id: str) -> None:
         )
         if st.button("Régénérer les synthèses"):
             from src.agent.enrichissement import enrich_lieu
+            # Module neuf (et pas une méthode de Store) : voir son en-tête.
+            from src.agent.enrichissement_lot import lieux_a_enrichir
 
-            lieux_admin = admin_store.list_tiers_lieux()
+            # Tri groupé d'abord (~15 s pour ~4000 lieux) : vérifier les lieux
+            # un par un prenait plus de 20 min, et toute relance de la page
+            # (clic, connexion coupée) repartait du premier lieu.
+            with st.spinner("Recherche des lieux à régénérer…"):
+                tous_les_lieux = admin_store.list_tiers_lieux()
+                lieux_admin = lieux_a_enrichir(admin_store, tous_les_lieux, force=force_tous)
+            st.caption(f"{len(lieux_admin)} lieu(x) à régénérer sur {len(tous_les_lieux)}.")
             progress = st.progress(0.0)
             statut = st.empty()
             enrichis, inchanges, erreurs = 0, 0, []
@@ -2466,7 +2472,8 @@ def administration_tab(store, user_id: str) -> None:
                 progress.progress((i + 1) / len(lieux_admin))
             statut.empty()
             progress.empty()
-            message = f"{enrichis} lieu(x) régénéré(s), {inchanges} déjà à jour."
+            message = (f"{enrichis} lieu(x) régénéré(s) sur {len(tous_les_lieux)}, "
+                       f"{len(tous_les_lieux) - enrichis - len(erreurs)} déjà à jour.")
             if erreurs:
                 st.warning(message + f" {len(erreurs)} erreur(s) :\n" + "\n".join(erreurs))
             else:
