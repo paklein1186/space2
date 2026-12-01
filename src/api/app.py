@@ -399,6 +399,32 @@ def entretien_choix(conv_id: str, choix: ChoixEntretien, qui: tuple = Depends(pe
     return _erreurs_entretien(lambda: ent.repondre_choix(get_store(), qui[1], conv_id, choix.champ_id, choix.valeur))
 
 
+@app.get("/entretien/campagnes", dependencies=[Depends(verifier_lecture)])
+def entretien_campagnes(lieu_id: Optional[str] = None, qui: tuple = Depends(personne_ctg)) -> dict:
+    """Enquêtes actives (titre, contexte, date de fin) ; avec lieu_id : déjà entamée par ce lieu, et sa progression."""
+    from src.api import entretien_api as ent
+    return {"campagnes": ent.campagnes(get_store(), (lieu_id or "")[:100] or None)}
+
+
+class SourceEntretien(BaseModel):
+    nature: str = Field(max_length=20)
+    fichier_nom: Optional[str] = Field(default=None, max_length=300)
+    fichier_base64: Optional[str] = Field(default=None, max_length=12_000_000)   # 8 Mo une fois décodé
+    url: Optional[str] = Field(default=None, max_length=2000)
+    texte: Optional[str] = Field(default=None, max_length=60_000)
+
+
+@app.post("/entretien/conversations/{conv_id}/sources", dependencies=[Depends(verifier_lecture)])
+def entretien_source(conv_id: str, source: SourceEntretien, qui: tuple = Depends(personne_ctg)) -> dict:
+    """Document (PDF, docx, txt, md), lien ou texte collé transmis pendant l'entretien : résumé, puis remis à
+    l'agent, comme le panneau « Transmettre une source » de l'app. Rien n'est conservé du fichier lui-même."""
+    from src.api import entretien_api as ent
+    limiter_debit("site")
+    return _erreurs_entretien(lambda: ent.transmettre_source(
+        get_store(), qui[1], conv_id, nature=source.nature, fichier_nom=source.fichier_nom,
+        fichier_base64=source.fichier_base64, url=source.url, texte=source.texte))
+
+
 # -- Bibliothèque menée depuis le site Trois-Tiers ----------------------------------
 # Profondeur au choix, historique partagé avec l'onglet Bibliothèque de l'app, contributions
 # des membres versées à la base de connaissances. Même identité que l'entretien (X-CTG-Token).
