@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from src.agent.enrichissement_public import enrichir_public
 from src.agent.rag_tools import activite_ctg_dataframe
 from src.api import app as api_app
-from src.api.public_data import DonneesPubliques
+from src.api.public_data import CHAMPS_IDENTITE, DonneesPubliques
 from src.db.sqlite_store import SqliteStore
 from src.db.store import LieuDerive
 from src.questionnaire.schema import all_fields, champ_public
@@ -43,6 +43,8 @@ class FauxClient:
 def main():
     champs = [f for _, _, f in all_fields()]
     publics = [f for f in champs if champ_public(f.id)]
+    # Réponses qui disent ce que fait le lieu (au-delà de son nom et de son adresse).
+    contenu = [f for f in publics if f.id not in CHAMPS_IDENTITE]
     interne = next(f for f in champs if f.roles is not None and not champ_public(f.id))
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -50,16 +52,21 @@ def main():
         lieu = store.get_or_create_tiers_lieu("u1", "Lieu Un")
         sans_synthese = store.get_or_create_tiers_lieu("u1", "Lieu Sans Synthèse")
         # Pas encore de synthèse (donc pas de updated_at) mais un vrai steward
-        # s'en occupe déjà : passe le seuil de complétion via la validation
-        # humaine (voir ROLES_VALIDATION_HUMAINE), pas via le pourcentage —
-        # sans ça ce lieu, légitimement vide pour tester updated_since=None,
-        # serait aussi exclu du flux par le filtre anti-import-en-masse.
-        store.get_or_create_contributeur("c2", sans_synthese.id, "fondateur")
+        # s'en occupe déjà et a commencé à décrire le lieu : passe le seuil de
+        # complétion via la validation humaine (voir ROLES_VALIDATION_HUMAINE),
+        # pas via le pourcentage.
+        c2 = store.get_or_create_contributeur("c2", sans_synthese.id, "fondateur")
+        store.save_answer(sans_synthese.id, c2.id, contenu[1].id, "un atelier vélo")
+        # Entretien à peine commencé : un fondateur, le nom du lieu, rien d'autre.
+        # Ne doit pas créer de fiche vide chez ctg (cas « bigre » du 01/12).
+        vide = store.get_or_create_tiers_lieu("u1", "Lieu Vide")
+        c3 = store.get_or_create_contributeur("c3", vide.id, "fondateur")
+        store.save_answer(vide.id, c3.id, "nom_lieu", "Lieu Vide")
         store.save_lieu_derive(LieuDerive(
             tiers_lieu_id=lieu.id, donnees={"resume": "SECRET_INTERNE dans la synthèse interne"},
             profil_semantique_texte="p", prompt_version="v1", model="m", source_hash="h"))
         c = store.get_or_create_contributeur("c1", lieu.id, "fondateur")
-        store.save_answer(lieu.id, c.id, publics[0].id, "réponse publique")
+        store.save_answer(lieu.id, c.id, contenu[0].id, "réponse publique")
         store.save_answer(lieu.id, c.id, publics[1].id, "CONFIDENTIEL_XYZ", confidentiel=True)
         store.save_answer(lieu.id, c.id, interne.id, "INTERNE_XYZ")
 
@@ -74,7 +81,7 @@ def main():
         check("catégories filtrées sur la liste autorisée", derive.donnees_publiques["categories"] == ["Culturel"])
         check("la synthèse interne n'est pas écrasée", "SECRET_INTERNE" in derive.donnees["resume"])
         check("recalcul ignoré si rien n'a changé", not enrichir_public(store, lieu.id, client=faux))
-        check("lieu sans réponse publique : rien", not enrichir_public(store, sans_synthese.id, client=faux))
+        check("lieu jamais enrichi : rien", not enrichir_public(store, sans_synthese.id, client=faux))
 
         # --- dataset agent : jamais la synthèse interne ---
         lieux_df = DonneesPubliques(store, ttl=0).get()["lieux"]
@@ -90,8 +97,9 @@ def main():
         check("flux sans secret → 401", http.get("/lieux").status_code == 401)
         flux = http.get("/lieux", headers=h).json()["lieux"]
         par_nom = {p["tiers_lieu"]: p for p in flux}
-        check("flux : les deux lieux validés par un vrai contributeur, même sans synthèse",
+        check("flux : les lieux validés par un vrai contributeur qui ont commencé à se décrire, même sans synthèse",
               set(par_nom) == {"Lieu Un", "Lieu Sans Synthèse"})
+        check("flux : pas de lieu validé qui n'a donné que son nom", "Lieu Vide" not in par_nom)
         check("flux : synthèse publique", par_nom["Lieu Un"]["resume"] == "Résumé public.")
         check("flux : jamais la synthèse interne", "SECRET_INTERNE" not in str(flux))
         check("flux : campagne absente hors Portfolio", par_nom["Lieu Un"]["campagne"] is None)
@@ -129,8 +137,12 @@ def main():
               {p["tiers_lieu"] for p in http.get("/lieux", headers=h).json()["lieux"]})
 
         importe_valide = store.get_or_create_tiers_lieu("import-service", "Lieu Importé Mais Revendiqué")
-        store.get_or_create_contributeur("vrai-user", importe_valide.id, "steward")
-        check("aucune réponse mais revendiqué par un steward : apparaît quand même (validation humaine)",
+        steward = store.get_or_create_contributeur("vrai-user", importe_valide.id, "steward")
+        check("revendiqué par un steward mais aucune réponse : absent (fiche vide chez ctg sinon)",
+              "Lieu Importé Mais Revendiqué" not in
+              {p["tiers_lieu"] for p in http.get("/lieux", headers=h).json()["lieux"]})
+        store.save_answer(importe_valide.id, steward.id, contenu[0].id, "un tiers-lieu nourricier")
+        check("revendiqué par un steward qui a commencé à le décrire : apparaît (validation humaine)",
               "Lieu Importé Mais Revendiqué" in
               {p["tiers_lieu"] for p in http.get("/lieux", headers=h).json()["lieux"]})
 
@@ -163,7 +175,12 @@ def main():
         # --- accord explicite donné en entretien (ctg_opt_in) : contourne aussi le seuil ---
         lieu_opt_in = store.get_or_create_tiers_lieu("import-service", "Lieu Opt-in Ctg")
         store.update_tiers_lieu(lieu_opt_in.id, ctg_opt_in=True)
-        check("aucune réponse mais ctg_opt_in=True (accepté en entretien) : apparaît dans le flux",
+        check("ctg_opt_in=True mais aucune réponse : absent (rien à présenter chez ctg)",
+              "Lieu Opt-in Ctg" not in
+              {p["tiers_lieu"] for p in http.get("/lieux", headers=h).json()["lieux"]})
+        c_opt = store.get_or_create_contributeur("opt-user", lieu_opt_in.id, "autre")
+        store.save_answer(lieu_opt_in.id, c_opt.id, contenu[0].id, "une épicerie solidaire")
+        check("ctg_opt_in=True et une réponse qui décrit le lieu : apparaît dans le flux",
               "Lieu Opt-in Ctg" in
               {p["tiers_lieu"] for p in http.get("/lieux", headers=h).json()["lieux"]})
 
