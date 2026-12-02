@@ -141,14 +141,31 @@ def construire_datasets(store: Store) -> dict:
     }
 
 
-def _publie(lieu, reponses_par_contributeur: dict, valides: set, toutes_campagnes: list) -> bool:
+# Champs d'identité du lieu : y répondre ne dit encore rien de ce qu'il fait. Une fiche qui n'a que ça
+# serait vide chez ctg (pas de présentation possible).
+CHAMPS_IDENTITE = {"nom_lieu", "pays", "region", "adresse", "latitude", "longitude", "code_postal", "commune"}
+
+
+def a_du_contenu_public(publiques: Optional[dict]) -> bool:
+    """Au moins une réponse publique non vide au-delà de l'identité du lieu."""
+    return any(champ_id not in CHAMPS_IDENTITE and champ_public(champ_id) and valeur not in (None, "", [], {})
+               for champ_id, valeur in (publiques or {}).items())
+
+
+def _publie(lieu, reponses_par_contributeur: dict, valides: set, toutes_campagnes: list,
+            publiques: Optional[dict] = None) -> bool:
     """Le lieu entre-t-il dans le flux GET /lieux ? (règle décrite dans flux_lieux)."""
     # Une entité ctg déjà créée pour ce lieu (ctg l'a lui-même poussé via
     # PUT /ctg/objects, ou une synchronisation précédente l'a déjà créée)
     # continue toujours d'être tenue à jour, quelle que soit sa
     # complétion — le seuil ne bloque que la CRÉATION de nouvelles
     # entités pour des lieux jamais encore connus de ctg.
-    if lieu.ctg_entity_id or lieu.id in valides or lieu.ctg_opt_in:
+    if lieu.ctg_entity_id:
+        return True
+    # Une personne qui prend la fiche en main, ou qui dit oui en entretien, ne suffit pas tant que le lieu
+    # n'a rien dit de lui : sinon un entretien à peine commencé crée une fiche vide chez ctg (cas « bigre »,
+    # 01/12, publié sans une seule réponse).
+    if (lieu.id in valides or lieu.ctg_opt_in) and a_du_contenu_public(publiques):
         return True
     reponses: dict = {}
     for rep in (reponses_par_contributeur.get(lieu.id) or {}).values():
@@ -167,7 +184,9 @@ def fiche_interne(store: Store, lieu_id: str) -> Optional[dict]:
     if lieu is None:
         return None
     contrib = store.get_all_answers_by_contributeur_batch([lieu.id])
-    if not _publie(lieu, contrib, store.get_lieux_valides_par_contributeur([lieu.id]), store.list_campagnes_prioritaires()):
+    publiques = store.get_public_answers_batch([lieu.id]).get(lieu.id)
+    if not _publie(lieu, contrib, store.get_lieux_valides_par_contributeur([lieu.id]), store.list_campagnes_prioritaires(),
+                   publiques):
         return None
     derive = store.get_lieu_derive_batch([lieu.id]).get(lieu.id)
     donnees = (derive.donnees if derive else None) or {}
@@ -183,13 +202,15 @@ def flux_lieux(store: Store, updated_since: Optional[str] = None) -> list:
     ctg_entity_id) n'y entre qu'à partir de SEUIL_COMPLETION_CTG % de
     complétion, sauf s'il contourne ce seuil par l'un de ces trois accès —
     jamais la totalité brute d'un import en masse à peine renseigné :
-    - validé par un vrai contributeur (voir ROLES_VALIDATION_HUMAINE) ;
+    - validé par un vrai contributeur (voir ROLES_VALIDATION_HUMAINE), à
+      condition que le lieu ait au moins une réponse publique au-delà de son
+      identité (a_du_contenu_public) ;
     - une campagne prioritaire (ex. KA122) entièrement répondue pour ce
       lieu — la personne a investi le temps de tout remplir, la publication
       ne doit pas en plus dépendre du hasard de sa complétion GÉNÉRALE ;
     - un accord explicite donné en entretien (voir le tool
       proposer_guilde_ctg, `ctg_opt_in`) — la personne a dit oui, inutile
-      d'attendre un seuil.
+      d'attendre un seuil (même condition de contenu public).
     Un lieu déjà lié à une entité ctg continue toujours d'être tenu à jour
     quelle que soit sa complétion (le seuil bloque la création, pas la
     mise à jour)."""
@@ -203,7 +224,7 @@ def flux_lieux(store: Store, updated_since: Optional[str] = None) -> list:
 
     profils = []
     for lieu in lieux:
-        if not _publie(lieu, reponses_par_contributeur, valides, toutes_campagnes):
+        if not _publie(lieu, reponses_par_contributeur, valides, toutes_campagnes, adresses.get(lieu.id)):
             continue
         profils.append(profil_public(lieu, derives.get(lieu.id), (adresses.get(lieu.id) or {}).get("adresse"),
                                      len(reponses_par_contributeur.get(lieu.id) or {})))
