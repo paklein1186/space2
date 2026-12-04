@@ -120,16 +120,65 @@ def agregats(df_lieux: pd.DataFrame, df_reponses: pd.DataFrame,
         },
         "mots_cles": _compte(_liste_eclatee(lieux["mots_cles"]) if "mots_cles" in lieux else pd.Series(dtype=object), top=20),
     }
+    resultat["emploi"] = _emploi(lieux, reponses, valeurs)
     return resultat
+
+
+TRANCHES_ETP = [("Moins de 1 ETP", 0, 1), ("1 à moins de 3 ETP", 1, 3), ("3 à moins de 10 ETP", 3, 10), ("10 ETP et plus", 10, None)]
+METIERS = ["Coordination générale", "Communication", "Accueil / conciergerie", "Facilitation / animation",
+           "Fabmanager / atelier", "Entretien / maintenance", "Médiation", "Comptabilité / administratif", "Autre"]
+
+
+def _somme(serie: pd.Series) -> Optional[dict]:
+    x = pd.to_numeric(serie, errors="coerce").dropna()
+    x = x[x >= 0]
+    return {"total": float(x.sum()), "n": int(len(x))} if len(x) else None
+
+
+def _emploi(lieux: pd.DataFrame, reponses: pd.DataFrame, valeurs) -> dict:
+    """Emplois des lieux, en agrégats seulement : ETP de gestion par tranche et par catégorie de lieu, ETP des
+    activités hébergées, bénévoles réguliers, métiers exercés. Une tranche ou une catégorie n'apparaît que si
+    SEUIL_MIN_LIEUX lieux au moins y ont répondu (sinon on reconnaîtrait un lieu)."""
+    emploi: dict = {
+        "etp_gestion": _somme(valeurs("etp_geres")),
+        "etp_activites_hebergees": _somme(valeurs("etp_activites_hebergees")),
+        "benevoles_reguliers": _somme(valeurs("nombre_benevoles_reguliers")),
+        "tranches_etp_gestion": [],
+        "etp_gestion_par_categorie": [],
+        "metiers": [],
+    }
+    if reponses.empty:
+        return emploi
+    etp = reponses[reponses["champ_id"] == "etp_geres"][["tiers_lieu", "valeur"]].copy()
+    etp["etp"] = pd.to_numeric(etp["valeur"], errors="coerce")
+    etp = etp.dropna(subset=["etp"])
+    etp = etp[etp["etp"] >= 0]
+    if len(etp) >= SEUIL_MIN_LIEUX:
+        for libelle, bas, haut in TRANCHES_ETP:
+            n = int(((etp["etp"] >= bas) & ((etp["etp"] < haut) if haut is not None else True)).sum())
+            emploi["tranches_etp_gestion"].append({"valeur": libelle, "n": n})
+    if len(etp) and "tiers_lieu" in lieux.columns and "categories" in lieux.columns:
+        cats = lieux[["tiers_lieu", "categories"]].explode("categories").dropna()
+        jointure = etp.merge(cats, on="tiers_lieu")
+        par_cat = jointure.groupby("categories")["etp"].agg(["sum", "count"])
+        emploi["etp_gestion_par_categorie"] = sorted(
+            ({"valeur": str(c), "total": float(r["sum"]), "n": int(r["count"])}
+             for c, r in par_cat.iterrows() if r["count"] >= SEUIL_MIN_LIEUX),
+            key=lambda x: -x["total"])
+    metiers = reponses[reponses["champ_id"] == "metiers_exerces"]
+    if metiers["tiers_lieu"].nunique() >= SEUIL_MIN_LIEUX:
+        emploi["metiers"] = _compte(_liste_eclatee(metiers["valeur"]), ordre=METIERS)
+    return emploi
 
 
 # Seules colonnes et questions lues par agregats() : le cache n'en garde pas
 # plus (les textes complets des fiches pesaient des dizaines de Mo pour rien
 # sur une instance Render limitée à 512 Mo).
-COLONNES_LIEUX = ["pays", "region", "categories", "mots_cles"]
+COLONNES_LIEUX = ["tiers_lieu", "pays", "region", "categories", "mots_cles"]
 COLONNES_REPONSES = ["tiers_lieu", "pays", "region", "champ_id", "valeur"]
 CHAMPS_AGREGES = {
-    "surface_batie_m2", "etp_geres", "frequentation_semaine_type", "date_ouverture", "milieu",
+    "surface_batie_m2", "etp_geres", "etp_activites_hebergees", "nombre_benevoles_reguliers", "metiers_exerces",
+    "frequentation_semaine_type", "date_ouverture", "milieu",
     "statut_juridique", "evolution_frequentation_3ans",
     *(f"usagers_mode_{m}" for m in ("voiture", "velo", "pied", "transport_commun")),
     *(f"provenance_usagers_{p}" for p in ("commune", "limitrophe", "plus_loin")),

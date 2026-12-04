@@ -71,6 +71,25 @@ def main():
     check("périmètre vide : zéro, sans erreur", obs.agregats(DF_LIEUX, DF_REPONSES, pays=["Japon"])["totaux"]["lieux"] == 0)
     check("tables vides : sans erreur", obs.agregats(pd.DataFrame(columns=DF_LIEUX.columns), pd.DataFrame(), pays=None)["totaux"]["lieux"] == 0)
 
+    # Emplois : tranches, catégories (3 lieux au moins), métiers, rien de nominatif.
+    def r(lieu_, champ, valeur):
+        return {"tiers_lieu": lieu_, "pays": "Belgique", "region": "Wallonie", "contributeur_id": "1", "champ": "", "champ_id": champ, "valeur": valeur}
+    lieux_e = pd.DataFrame([lieu("L1", "Belgique", "Wallonie", ["Culturel"]), lieu("L2", "Belgique", "Wallonie", ["Culturel", "Santé"]),
+                            lieu("L3", "Belgique", "Wallonie", ["Culturel"]), lieu("L4", "Belgique", "Wallonie", ["Santé"])])
+    rep_e = pd.DataFrame([r("L1", "etp_geres", "0.5"), r("L2", "etp_geres", "2"), r("L3", "etp_geres", "12"), r("L4", "etp_geres", "pas su"),
+                          r("L1", "etp_activites_hebergees", "4"), r("L2", "nombre_benevoles_reguliers", "10"),
+                          r("L1", "metiers_exerces", ["Communication", "Médiation"]), r("L2", "metiers_exerces", ["Communication"]),
+                          r("L3", "metiers_exerces", "Autre")])
+    em = obs.agregats(lieux_e, rep_e, pays=["Belgique"])["emploi"]
+    check("emploi : ETP de gestion (somme, lieux)", em["etp_gestion"] == {"total": 14.5, "n": 3})
+    check("emploi : tranches", [t["n"] for t in em["tranches_etp_gestion"]] == [1, 1, 0, 1])
+    check("emploi : par catégorie, seulement à 3 lieux ou plus",
+          em["etp_gestion_par_categorie"] == [{"valeur": "Culturel", "total": 14.5, "n": 3}])
+    check("emploi : activités hébergées et bénévoles",
+          em["etp_activites_hebergees"] == {"total": 4.0, "n": 1} and em["benevoles_reguliers"] == {"total": 10.0, "n": 1})
+    check("emploi : métiers comptés", {"valeur": "Communication", "n": 2} in em["metiers"] and {"valeur": "Autre", "n": 1} in em["metiers"])
+    check("emploi : rien de nominatif", not any(x in str(em) for x in ("L1", "L2", "L3", "L4")))
+
     # Routes : clé du site acceptée, agrégats seulement.
     api_app.get_store = lambda: types.SimpleNamespace(get_active_campagnes_prioritaires=lambda: [
         types.SimpleNamespace(id="uuid-1", code="ka122", titre="Autodiagnostic", description="Pour les lieux du GAL", date_fin="2027-01-31"),
