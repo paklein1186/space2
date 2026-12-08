@@ -141,6 +141,20 @@ def main():
               and "SECRET_CONFIDENTIEL" not in str(enrichis.loc["Lieu Sensible"].to_dict()))
         check("lieux_enrichis : latitude/longitude présentes", enrichis.loc["Lieu Normal", "latitude"] == 50.63)
 
+        # --- connaissances : agent du site seulement (décision de PA du 8/12) ---
+        magasin_ctg, magasin_site = FauxVectorStore([]), FauxVectorStore([])
+        sans = OutilsComplets(store, profils, ttl=0, vectorstore=magasin_ctg)
+        avec = OutilsComplets(store, profils, ttl=0, vectorstore=magasin_site, connaissances=True)
+        sans.execute("search_knowledge_base", {"query": "gouvernance", "top_k": 3})
+        avec.execute("search_knowledge_base", {"query": "gouvernance", "top_k": 3})
+        types_ctg = {w["doc_type"] for w in magasin_ctg.requetes}
+        types_site = {w["doc_type"] for w in magasin_site.requetes}
+        check("ctg : aucune connaissance cherchée", not any(t.startswith("connaissance_") for t in types_ctg))
+        check("site : les trois connaissances cherchées",
+              {"connaissance_trois_tiers", "connaissance_movilab", "connaissance_bibliotheque"} <= types_site)
+        check("ctg : doc_type connaissance refusé",
+              "error" in sans.execute("search_knowledge_base", {"query": "x", "doc_type": "connaissance_movilab"}))
+
         # --- recherche sémantique ---
         res = outils.execute("search_knowledge_base", {"query": "permaculture", "top_k": 5})["results"]
         check("recherche : le lieu pertinent arrive premier", res[0]["metadata"]["source_file"] == "Lieu Normal")

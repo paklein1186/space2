@@ -154,7 +154,9 @@ def get_agent(appelant: str = "ctg") -> AskAgent:
     with _agent_lock:
         if appelant == "site":
             if _agent_site is None:
-                _agent_site = creer_agent(get_admin_store(), model=modele_configure(), complet=acces_complet_site())
+                complet = acces_complet_site()
+                _agent_site = creer_agent(get_admin_store(), model=modele_configure(), complet=complet,
+                                          connaissances=complet)
             return _agent_site
         if _agent is None:
             _agent = creer_agent(get_admin_store(), model=modele_configure())

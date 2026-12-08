@@ -60,23 +60,29 @@ def main():
     check("plafond du site atteint → 429", codes[-1] == 429 and codes.count(200) == api_app.RATE_LIMIT_SITE_PAR_MINUTE)
     check("ctg n'est pas bloqué par le plafond du site", http.post("/ask", json=corps, headers=ctg).status_code == 200)
 
-    # Mode de l'agent du site : public par défaut, complet seulement si demandé.
+    # Mode de l'agent du site (décision de PA du 8/12, option C) : complet et avec les connaissances par défaut,
+    # refermé en public par SITE_ASK_FULL_ACCESS=false.
     os.environ.pop("SITE_ASK_FULL_ACCESS", None)
-    check("agent du site public par défaut", ask_agent.acces_complet_site() is False)
-    os.environ["SITE_ASK_FULL_ACCESS"] = "true"
-    check("SITE_ASK_FULL_ACCESS=true ouvre le mode complet", ask_agent.acces_complet_site() is True)
+    check("agent du site complet par défaut", ask_agent.acces_complet_site() is True)
+    os.environ["SITE_ASK_FULL_ACCESS"] = "false"
+    check("SITE_ASK_FULL_ACCESS=false le referme", ask_agent.acces_complet_site() is False)
     os.environ["SITE_ASK_FULL_ACCESS"] = "non"
-    check("toute autre valeur reste public", ask_agent.acces_complet_site() is False)
+    check("« non » le referme aussi", ask_agent.acces_complet_site() is False)
 
     vus = []
     api_app._agent_site = None
     ancien = api_app.creer_agent
-    api_app.creer_agent = lambda store, model=None, complet=None: vus.append(complet) or FauxAgent("site-cree")
+    api_app.creer_agent = lambda store, model=None, complet=None, connaissances=False: vus.append((complet, connaissances)) or FauxAgent("site-cree")
     api_app.get_admin_store = lambda: None
     os.environ.pop("SITE_ASK_FULL_ACCESS", None)
     api_app._appels_site.clear()
     http.post("/ask", json=corps, headers=site)
-    check("l'agent du site est créé en mode public (complet=False)", vus == [False])
+    check("l'agent du site est créé complet, avec les connaissances", vus == [(True, True)])
+    api_app._agent_site = None
+    os.environ["SITE_ASK_FULL_ACCESS"] = "false"
+    api_app._appels_site.clear()
+    http.post("/ask", json=corps, headers=site)
+    check("refermé : public, sans connaissances", vus[-1] == (False, False))
     api_app.creer_agent = ancien
 
     for k in ("CTG_WEBHOOK_SECRET", "SITE_READ_SECRET", "SITE_ASK_FULL_ACCESS"):

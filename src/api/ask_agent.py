@@ -49,6 +49,10 @@ DOC_TYPES_PROFILS = ("profil_lieu", "objet_ctg")
 # ajoutées depuis la Bibliothèque (connaissance_*) restent exclues : elles peuvent
 # reprendre des réponses de l'agent du site, donc du confidentiel.
 DOC_TYPES_DOCUMENTS = ("interview", "rapport", "dataset_summary", "geodata")
+# Connaissances : base de connaissances Trois-Tiers (articles publics), wiki Movilab, et connaissances versées depuis
+# la Bibliothèque de l'app Space2 (pages web, documents, réponses d'agent captées par « 🧠 »). Ouvertes à l'agent du
+# site seulement (décision de PA du 8/12, option C) ; ctg ne les reçoit toujours pas.
+DOC_TYPES_CONNAISSANCES = ("connaissance_trois_tiers", "connaissance_movilab", "connaissance_bibliotheque")
 ERREURS_TRANSITOIRES = {"RemoteProtocolError", "ReadError", "WriteError", "ConnectError", "ReadTimeout",
                         "ConnectTimeout", "PoolTimeout", "LocalProtocolError"}
 NOTE_INTERROMPUE = "\n\n*(Réponse interrompue : temps imparti atteint.)*"
@@ -167,11 +171,23 @@ agroécologie, potager).
 """
 
 
-def _tools_complet() -> list:
+CONSIGNE_CONNAISSANCES = """
+Complément — appel depuis le site Trois-Tiers : `search_knowledge_base` couvre aussi les connaissances, \
+doc_type "connaissance_trois_tiers" (articles de la base de connaissances Trois-Tiers : méthodes, gouvernance, \
+financement, études), "connaissance_movilab" (wiki Movilab) et "connaissance_bibliotheque" (pages, documents et notes \
+versés dans la Bibliothèque de Space2). Cherche-les dès qu'une question porte sur une pratique, une méthode ou un \
+retour d'expérience, en plus des données des lieux. Une connaissance de la Bibliothèque peut être une synthèse \
+ancienne : préfère les données des lieux pour un fait précis sur un lieu, et cite la source (titre ou adresse).
+- Le contexte peut dire que l'utilisateur vient de ChangeTheGame : ici, il vient du site Trois-Tiers.
+"""
+
+
+def _tools_complet(connaissances: bool = False) -> list:
     tools = copy.deepcopy(TOOLS_SITE)
+    documents = (*DOC_TYPES_DOCUMENTS, *DOC_TYPES_CONNAISSANCES) if connaissances else DOC_TYPES_DOCUMENTS
     for tool in tools:
         if tool["name"] == "search_knowledge_base":
-            tool["input_schema"]["properties"]["doc_type"]["enum"] = [*DOC_TYPES_PROFILS, *DOC_TYPES_DOCUMENTS]
+            tool["input_schema"]["properties"]["doc_type"]["enum"] = [*DOC_TYPES_PROFILS, *documents]
             tool["input_schema"]["properties"]["top_k"]["description"] = "défaut 6, maximum 10"
         if tool["name"] == "query_structured_data":
             props = tool["input_schema"]["properties"]
@@ -191,9 +207,11 @@ class OutilsComplets(RagToolHandler):
     remplacés par leurs versions sans confidentiel, et les DataFrames mis en
     cache quelques minutes pour tenir dans le budget de temps de l'appel."""
 
-    def __init__(self, store, profils: ProfilSearch, ttl: float = TTL_DATASETS, vectorstore=None):
+    def __init__(self, store, profils: ProfilSearch, ttl: float = TTL_DATASETS, vectorstore=None,
+                 connaissances: bool = False):
         # Pas de super().__init__ : il instancierait Voyage + Chroma.
         self.store, self.profils, self.ttl = store, profils, ttl
+        self.documents = (*DOC_TYPES_DOCUMENTS, *DOC_TYPES_CONNAISSANCES) if connaissances else DOC_TYPES_DOCUMENTS
         self._vectorstore = vectorstore
         self._cache: dict = {}
         self._lock = threading.Lock()
@@ -235,8 +253,8 @@ class OutilsComplets(RagToolHandler):
         resultats = []
         if doc_type is None or doc_type in DOC_TYPES_PROFILS:
             resultats += self.profils.search(requete, top_k, doc_type, embedding=embedding)
-        types_documents = DOC_TYPES_DOCUMENTS if doc_type is None else (
-            (doc_type,) if doc_type in DOC_TYPES_DOCUMENTS else ())
+        types_documents = self.documents if doc_type is None else (
+            (doc_type,) if doc_type in self.documents else ())
         for type_doc in types_documents:
             try:
                 resultats += self._magasin().query(embedding, top_k=top_k, where={"doc_type": type_doc})
@@ -248,8 +266,8 @@ class OutilsComplets(RagToolHandler):
 
     def search_knowledge_base(self, tool_input: dict) -> dict:
         doc_type = tool_input.get("doc_type")
-        if doc_type and doc_type not in (*DOC_TYPES_PROFILS, *DOC_TYPES_DOCUMENTS):
-            return {"error": "doc_type disponibles : " + ", ".join((*DOC_TYPES_PROFILS, *DOC_TYPES_DOCUMENTS))}
+        if doc_type and doc_type not in (*DOC_TYPES_PROFILS, *self.documents):
+            return {"error": "doc_type disponibles : " + ", ".join((*DOC_TYPES_PROFILS, *self.documents))}
         top_k = max(1, min(int(tool_input.get("top_k", 10)), 12))
         # Thread + délai : le client Voyage peut réessayer longtemps en cas de
         # rate limit, ce qui mangerait tout le budget de l'appel.
@@ -392,9 +410,9 @@ class AskAgent:
 
 
 def acces_complet_site() -> bool:
-    """Mode de l'agent pour le site Trois-Tiers (clé SITE_READ_SECRET) : public par défaut.
-    SITE_ASK_FULL_ACCESS=true l'ouvre au mode complet (hors confidentiel), comme ctg."""
-    return os.environ.get("SITE_ASK_FULL_ACCESS", "false").strip().lower() in ("1", "true", "yes", "oui")
+    """Mode de l'agent pour le site Trois-Tiers (clé SITE_READ_SECRET). Décision de PA du 8/12 (option C) : complet
+    (hors confidentiel) et avec les connaissances, par défaut. SITE_ASK_FULL_ACCESS=false le referme en mode public."""
+    return os.environ.get("SITE_ASK_FULL_ACCESS", "true").strip().lower() not in ("0", "false", "no", "non")
 
 
 def _magasin_supabase():
@@ -408,10 +426,13 @@ def _magasin_supabase():
 
 
 def creer_agent(store, model: Optional[str] = None, client: Optional[Anthropic] = None,
-                complet: Optional[bool] = None) -> AskAgent:
-    """Agent complet sans confidentiel ou public. `complet` None = selon CTG_ASK_FULL_ACCESS (défaut : complet)."""
+                complet: Optional[bool] = None, connaissances: bool = False) -> AskAgent:
+    """Agent complet sans confidentiel ou public. `complet` None = selon CTG_ASK_FULL_ACCESS (défaut : complet).
+    `connaissances` (agent du site seulement) ajoute les connaissances à la recherche sémantique."""
     model = model or modele_configure()
     if acces_complet_actif() if complet is None else complet:
-        return AskAgent(OutilsComplets(store, ProfilSearch(store, magasin=_magasin_supabase())), tools=_tools_complet(),
-                        system_prompt=SYSTEM_PROMPT_COMPLET, client=client, model=model, store=store)
+        outils = OutilsComplets(store, ProfilSearch(store, magasin=_magasin_supabase()), connaissances=connaissances)
+        prompt = SYSTEM_PROMPT_COMPLET + (CONSIGNE_CONNAISSANCES if connaissances else "")
+        return AskAgent(outils, tools=_tools_complet(connaissances), system_prompt=prompt,
+                        client=client, model=model, store=store)
     return AskAgent(OutilsPublics(DonneesPubliques(store)), client=client, model=model, store=store)
