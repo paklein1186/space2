@@ -150,8 +150,11 @@ def main():
         types_ctg = {w["doc_type"] for w in magasin_ctg.requetes}
         types_site = {w["doc_type"] for w in magasin_site.requetes}
         check("ctg : aucune connaissance cherchée", not any(t.startswith("connaissance_") for t in types_ctg))
-        check("site : les trois connaissances cherchées",
-              {"connaissance_trois_tiers", "connaissance_movilab", "connaissance_bibliotheque"} <= types_site)
+        check("site : base Trois-Tiers et Movilab cherchées",
+              {"connaissance_trois_tiers", "connaissance_movilab"} <= types_site)
+        check("site : connaissances de la Bibliothèque de l'app jamais cherchées",
+              "connaissance_bibliotheque" not in types_site
+              and "error" in avec.execute("search_knowledge_base", {"query": "x", "doc_type": "connaissance_bibliotheque"}))
         check("ctg : doc_type connaissance refusé",
               "error" in sans.execute("search_knowledge_base", {"query": "x", "doc_type": "connaissance_movilab"}))
 

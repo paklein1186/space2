@@ -49,10 +49,11 @@ DOC_TYPES_PROFILS = ("profil_lieu", "objet_ctg")
 # ajoutées depuis la Bibliothèque (connaissance_*) restent exclues : elles peuvent
 # reprendre des réponses de l'agent du site, donc du confidentiel.
 DOC_TYPES_DOCUMENTS = ("interview", "rapport", "dataset_summary", "geodata")
-# Connaissances : base de connaissances Trois-Tiers (articles publics), wiki Movilab, et connaissances versées depuis
-# la Bibliothèque de l'app Space2 (pages web, documents, réponses d'agent captées par « 🧠 »). Ouvertes à l'agent du
-# site seulement (décision de PA du 8/12, option C) ; ctg ne les reçoit toujours pas.
-DOC_TYPES_CONNAISSANCES = ("connaissance_trois_tiers", "connaissance_movilab", "connaissance_bibliotheque")
+# Connaissances publiques : base de connaissances Trois-Tiers (articles publics) et wiki Movilab. Ouvertes à l'agent
+# du site seulement (décision de PA du 8/12 : « textes + données ») ; ctg ne les reçoit toujours pas. Les connaissances
+# versées depuis la Bibliothèque de l'app (connaissance_bibliotheque) restent exclues : elles contiennent des réponses
+# d'agent captées par « 🧠 », qui ont pu reprendre du confidentiel.
+DOC_TYPES_CONNAISSANCES = ("connaissance_trois_tiers", "connaissance_movilab")
 ERREURS_TRANSITOIRES = {"RemoteProtocolError", "ReadError", "WriteError", "ConnectError", "ReadTimeout",
                         "ConnectTimeout", "PoolTimeout", "LocalProtocolError"}
 NOTE_INTERROMPUE = "\n\n*(Réponse interrompue : temps imparti atteint.)*"
@@ -174,10 +175,9 @@ agroécologie, potager).
 CONSIGNE_CONNAISSANCES = """
 Complément — appel depuis le site Trois-Tiers : `search_knowledge_base` couvre aussi les connaissances, \
 doc_type "connaissance_trois_tiers" (articles de la base de connaissances Trois-Tiers : méthodes, gouvernance, \
-financement, études), "connaissance_movilab" (wiki Movilab) et "connaissance_bibliotheque" (pages, documents et notes \
-versés dans la Bibliothèque de Space2). Cherche-les dès qu'une question porte sur une pratique, une méthode ou un \
-retour d'expérience, en plus des données des lieux. Une connaissance de la Bibliothèque peut être une synthèse \
-ancienne : préfère les données des lieux pour un fait précis sur un lieu, et cite la source (titre ou adresse).
+financement, études) et "connaissance_movilab" (wiki Movilab). Cherche-les dès qu'une question porte sur une pratique, \
+une méthode ou un retour d'expérience, en plus des données des lieux. Pour un fait précis sur un lieu, préfère les \
+données des lieux, et cite la source (titre ou adresse).
 - Le contexte peut dire que l'utilisateur vient de ChangeTheGame : ici, il vient du site Trois-Tiers.
 """
 
