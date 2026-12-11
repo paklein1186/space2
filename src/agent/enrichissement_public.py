@@ -3,9 +3,11 @@
 Contrairement à `enrichissement.enrich_lieu` (qui lit toutes les réponses, y
 compris confidentielles ou réservées aux rôles internes), celle-ci ne reçoit
 que : les réponses non confidentielles, hors contributeurs bloqués, portant
-sur des champs publics (voir schema.champ_public). Les notes libres sont
-exclues (aucun marqueur de confidentialité). Un appel Haiku par lieu, ignoré
-tant que les réponses publiques n'ont pas changé.
+sur des champs publics (voir schema.champ_public), plus les notes tirées de
+pages web PUBLIQUES (section NOTE_SECTION_WEB_PUBLIC). Les autres notes libres
+restent exclues : elles n'ont aucun marqueur de confidentialité, et peuvent
+venir d'un document déposé, d'une note admin ou d'un lien privé (Google Doc).
+Un appel Haiku par lieu, ignoré tant que ces sources n'ont pas changé.
 
 Rattrapage en masse : python3 -m src.agent.enrichissement_public [--tous] [--force] [--max N]
 Par défaut, les lieux publiés vers Changethegame (flux GET /lieux) seulement ; --tous pour tous les lieux.
@@ -26,6 +28,12 @@ from .usage import log_usage
 
 MODEL = "claude-haiku-4-5"
 
+# Notes dont le contenu vient d'une page web publique (site du lieu, article de
+# presse, page d'un réseau) : déjà publiques par nature, elles peuvent nourrir la
+# synthèse publique. Chaque note cite son URL. Volontairement distincte de
+# web_crawl.NOTE_SECTION_CRAWL, qui reçoit aussi les liens collés par un admin.
+NOTE_SECTION_WEB_PUBLIC = "web_public"
+
 # Sections volontairement absentes : gouvernance, ressources, modele_economique
 # reposent surtout sur des champs internes (finances, RH).
 CHAMPS_PUBLICS_DERIVES = [
@@ -33,8 +41,8 @@ CHAMPS_PUBLICS_DERIVES = [
     "competences", "projets", "enjeux", "mots_cles", "categories",
 ]
 
-PROMPT_TEMPLATE = """Voici des réponses PUBLIQUES collectées pour un tiers-lieu. Chaque réponse est précédée
-de son identifiant technique entre crochets :
+PROMPT_TEMPLATE = """Voici des informations PUBLIQUES sur un tiers-lieu : réponses à un questionnaire (chacune
+précédée de son identifiant technique entre crochets) et/ou extraits de pages web publiques.
 
 {reponses_texte}
 
@@ -61,24 +69,35 @@ def reponses_publiques(store: Store, tiers_lieu_id: str) -> dict:
     return {champ_id: v for champ_id, v in brutes.items() if champ_public(champ_id) and v not in (None, "", [])}
 
 
-def hash_reponses(reponses: dict) -> str:
-    return hashlib.sha256(json.dumps(reponses, sort_keys=True, ensure_ascii=False, default=str)
+def notes_web_publiques(store: Store, tiers_lieu_id: str) -> list:
+    """Textes des notes tirées de pages web publiques, triés (empreinte stable)."""
+    return sorted(n["texte"] for n in store.get_free_text_notes(tiers_lieu_id)
+                  if n.get("section_id") == NOTE_SECTION_WEB_PUBLIC and (n.get("texte") or "").strip())
+
+
+def hash_reponses(reponses: dict, notes_web: list = ()) -> str:
+    # Sans note web, empreinte identique à l'ancienne (réponses seules) : ajouter
+    # les notes au calcul ne relance pas la synthèse des lieux qui n'en ont pas.
+    contenu = {"reponses": reponses, "notes_web": list(notes_web)} if notes_web else reponses
+    return hashlib.sha256(json.dumps(contenu, sort_keys=True, ensure_ascii=False, default=str)
                           .encode("utf-8")).hexdigest()
 
 
 def enrichir_public(store: Store, tiers_lieu_id: str, force: bool = False,
                     client: Optional[Anthropic] = None) -> bool:
     """Renvoie True si la synthèse publique a été (re)calculée. Sans réponse
-    publique, ou sans ligne lieu_derive, ne fait rien."""
+    publique ni note web publique, ou sans ligne lieu_derive, ne fait rien."""
     derive = store.get_lieu_derive(tiers_lieu_id)
     reponses = reponses_publiques(store, tiers_lieu_id)
-    if derive is None or not reponses:
+    notes_web = notes_web_publiques(store, tiers_lieu_id)
+    if derive is None or not (reponses or notes_web):
         return False
-    source_hash = hash_reponses(reponses)
+    source_hash = hash_reponses(reponses, notes_web)
     if derive.donnees_publiques and derive.donnees_publiques_source_hash == source_hash and not force:
         return False
 
     lignes = [f"[{cid}] {get_field(cid).label}: {valeur}" for cid, valeur in reponses.items()]
+    lignes += [f"[web_{i}] {texte}" for i, texte in enumerate(notes_web)]
     prompt = PROMPT_TEMPLATE.format(
         reponses_texte="\n".join(lignes), nb_categories=len(CATEGORIES_POSSIBLES),
         categories_possibles=", ".join(CATEGORIES_POSSIBLES))
@@ -132,9 +151,9 @@ def main(force: bool = False, tous: bool = False, maximum: Optional[int] = None)
             if fait:
                 faits += 1
                 print(f"[ok]   {lieu.nom}")
-            elif not reponses_publiques(store, lieu.id):
+            elif not (reponses_publiques(store, lieu.id) or notes_web_publiques(store, lieu.id)):
                 sans_reponse += 1
-                print(f"[vide] {lieu.nom} : aucune réponse publique, rien à présenter")
+                print(f"[vide] {lieu.nom} : aucune réponse publique ni source web, rien à présenter")
         except Exception as exc:
             echecs += 1
             travaux += 1
