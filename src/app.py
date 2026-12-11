@@ -1024,6 +1024,8 @@ def entretien_tab(store, user_id: str):
     col_chat, col_outils = st.columns([3, 1], gap="medium")
 
     with col_outils:
+        if state.get("campagne_titre") and st.session_state.get(campagne_id_key):
+            _bouton_dossier_entretien(store, state, session_key, st.session_state[campagne_id_key])
         # Suffixe invisible (espaces de largeur nulle) qui change à chaque
         # analyse réussie : st.expander n'a pas de paramètre `key` dans cette
         # version de Streamlit, et le frontend mémorise l'état ouvert/fermé
@@ -1816,6 +1818,54 @@ def _options_question(champ_id: str) -> Optional[str]:
     return f"Choix ({precision}) : " + " · ".join(options)
 
 
+def _bouton_dossier_entretien(store, state: dict, session_key: str, campagne_id: str) -> None:
+    """« Préparer notre dossier (PDF) » pendant une campagne : généré à la
+    demande (pas à chaque message de l'entretien), puis proposé au
+    téléchargement tant que rien n'a été répondu depuis — un PDF préparé
+    avant les dernières réponses n'est plus proposé, il faut le refaire."""
+    from src.export_dossier import dossier_campagne_pdf, libelle, nom_fichier
+
+    cle = f"{session_key}::dossier_pdf"
+    repondus = (state.get("completion") or {}).get("repondus")
+    if st.button(libelle("preparer"), key=f"{cle}::btn", use_container_width=True, help=libelle("aide")):
+        campagne = next((c for c in store.get_active_campagnes_prioritaires() if c.id == campagne_id), None)
+        if campagne is not None:
+            with st.spinner("…"):
+                st.session_state[cle] = (repondus, nom_fichier(state["nom_lieu"], campagne),
+                                         dossier_campagne_pdf(store, state["tiers_lieu_id"], state["nom_lieu"],
+                                                              campagne))
+    pret = st.session_state.get(cle)
+    if pret and pret[0] == repondus:
+        st.download_button(libelle("telecharger"), data=pret[2], file_name=pret[1], mime="application/pdf",
+                           key=f"{cle}::dl", use_container_width=True)
+
+
+def _dossier_lieu_admin(admin_store, campagne) -> None:
+    """Dossier PDF d'UN lieu répondant à cette campagne, depuis l'administration
+    — pour un lieu qui demande son dossier sans être dans l'entretien."""
+    from src.export_dossier import dossier_campagne_pdf, nom_fichier
+
+    ids = {tlid for tlid, _ in admin_store.get_repondants_campagne(campagne.id)}
+    if not ids:
+        return
+    noms = {l.id: l.nom for l in admin_store.list_tiers_lieux() if l.id in ids}
+    cle = f"dossier_admin::{campagne.id}"
+    col_choix, col_btn = st.columns([3, 1], vertical_alignment="bottom")
+    with col_choix:
+        lieu_id = st.selectbox("Dossier PDF d'un lieu", options=sorted(noms, key=lambda i: noms[i].lower()),
+                               format_func=noms.get, index=None, placeholder="Choisir un lieu…",
+                               key=f"{cle}::lieu")
+    with col_btn:
+        if st.button("Préparer le PDF", key=f"{cle}::btn", disabled=lieu_id is None, use_container_width=True):
+            with st.spinner("…"):
+                st.session_state[cle] = (lieu_id, nom_fichier(noms[lieu_id], campagne),
+                                         dossier_campagne_pdf(admin_store, lieu_id, noms[lieu_id], campagne))
+    pret = st.session_state.get(cle)
+    if pret and pret[0] == lieu_id:
+        st.download_button(f"Télécharger le dossier de {noms[lieu_id]}", data=pret[2], file_name=pret[1],
+                           mime="application/pdf", key=f"{cle}::dl")
+
+
 def _export_campagne_pdf(campagne) -> bytes:
     """Export PDF d'une campagne prioritaire : intro et clôture EXACTEMENT
     telles que l'agent les restitue (mêmes fonctions/constantes que
@@ -2257,6 +2307,7 @@ def administration_tab(store, user_id: str) -> None:
                 with st.expander(f"Voir les répondants — {c.titre}"):
                     _tableau_repondants_campagne(admin_store, c.champ_ids, campagne_id=c.id,
                                                  nom_fichier=f"repondants_{c.code or c.id}.xlsx")
+                    _dossier_lieu_admin(admin_store, c)
                 with st.expander(f"Accès partenaires — {c.titre}"):
                     _formulaire_acces_partenaires(admin_store, c)
                 # Édition de la description seule (pas du reste de la
