@@ -428,7 +428,7 @@ def campagnes(store, lieu_id: Optional[str] = None) -> list:
 # Même pipeline que le panneau « Transmettre une source » de l'app (_transmettre_source_entretien) :
 # le texte est extrait (rien n'est conservé, ni le fichier ni son texte brut), résumé par un appel léger
 # (web_crawl.extraire_essentiel), puis remis à l'agent comme un tour de conversation ; l'agent range
-# lui-même ce qui est utile (save_answer, notes). Limites : 8 Mo, PDF / docx / txt / md, signature du
+# lui-même ce qui est utile (save_answer, notes). Limites : 20 Mo par document, PDF / docx / txt / md, signature du
 # fichier vérifiée, archive docx plafonnée, liens vers des sites publics seulement, 10 sources par
 # personne et par jour.
 
@@ -483,8 +483,8 @@ def texte_de_la_source(*, nature: str, fichier_nom: Optional[str] = None, fichie
             raise ValueError("fichier illisible")
         if not octets:
             raise ValueError("fichier vide")
-        if len(octets) > bib.MAX_OCTETS:
-            raise ValueError("document trop lourd (8 Mo au plus)")
+        if len(octets) > bib.MAX_DOCUMENT:
+            raise ValueError("document trop lourd (20 Mo au plus)")
         _verifier_octets(octets, suffixe)
         return bib._texte_document(octets, suffixe), f"le document déposé « {nom} »", f"📎 Document transmis : {nom}"
     if nature == "lien":

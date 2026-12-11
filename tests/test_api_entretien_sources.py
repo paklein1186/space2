@@ -113,8 +113,8 @@ def main():
         check("faux PDF (signature) → 400", source({"nature": "document", "fichier_nom": "x.pdf", "fichier_base64": b64(b"<html>")}).status_code == 400)
         check("faux docx → 400", source({"nature": "document", "fichier_nom": "x.docx", "fichier_base64": b64(b"pas un zip")}).status_code == 400)
         check("base64 invalide → 400", source({"nature": "document", "fichier_nom": "x.txt", "fichier_base64": "%%%"}).status_code == 400)
-        trop = b"a" * (8 * 1024 * 1024 + 1)
-        check("plus de 8 Mo → 400", source({"nature": "document", "fichier_nom": "x.txt", "fichier_base64": b64(trop)}).status_code == 400)
+        trop = b"a" * (20 * 1024 * 1024 + 1)
+        check("plus de 20 Mo → 400", source({"nature": "document", "fichier_nom": "x.txt", "fichier_base64": b64(trop)}).status_code == 400)
         check("lien vers une adresse interne → 400", source({"nature": "lien", "url": "http://127.0.0.1:8000/"}).status_code == 400)
 
         r = source({"nature": "texte", "texte": "RIEN d'utile ici"})

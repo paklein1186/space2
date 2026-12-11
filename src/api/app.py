@@ -409,7 +409,7 @@ def entretien_campagnes(lieu_id: Optional[str] = None, qui: tuple = Depends(pers
 class SourceEntretien(BaseModel):
     nature: str = Field(max_length=20)
     fichier_nom: Optional[str] = Field(default=None, max_length=300)
-    fichier_base64: Optional[str] = Field(default=None, max_length=12_000_000)   # 8 Mo une fois décodé
+    fichier_base64: Optional[str] = Field(default=None, max_length=28_000_000)   # 20 Mo une fois décodé
     url: Optional[str] = Field(default=None, max_length=2000)
     texte: Optional[str] = Field(default=None, max_length=60_000)
 
@@ -456,7 +456,7 @@ class ContributionBibliotheque(BaseModel):
     texte: Optional[str] = Field(default=None, max_length=200_000)
     url: Optional[str] = Field(default=None, max_length=1000)
     fichier_nom: Optional[str] = Field(default=None, max_length=200)
-    fichier_base64: Optional[str] = Field(default=None, max_length=12_000_000)
+    fichier_base64: Optional[str] = Field(default=None, max_length=28_000_000)   # 20 Mo une fois décodé
     conversation_id: Optional[str] = Field(default=None, max_length=100)
     message_index: Optional[int] = Field(default=None, ge=0, le=1000)
 

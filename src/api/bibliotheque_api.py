@@ -41,7 +41,8 @@ BUDGETS = {"rapide": 55.0, "equilibre": 75.0, "approfondi": 110.0}
 DOC_TYPE_CONTRIBUTION = "contribution_site"
 MAX_HISTORIQUE = 20             # messages renvoyés à l'agent (les plus récents)
 MAX_TEXTE_CONTRIBUTION = 200_000
-MAX_OCTETS = 8 * 1024 * 1024    # documents et liens
+MAX_OCTETS = 8 * 1024 * 1024    # pages lues à partir d'un lien
+MAX_DOCUMENT = 20 * 1024 * 1024  # documents déposés (PDF, docx, txt, md) : décision de PA du 11/12/2026
 MAX_PASSAGES = 300
 SUFFIXES_DOCUMENTS = (".pdf", ".docx", ".txt", ".md")
 
@@ -286,8 +287,8 @@ def contribuer(store, user_id: str, *, nature: str, titre: Optional[str] = None,
             octets = base64.b64decode(fichier_base64 or "", validate=True)
         except Exception:
             raise ValueError("fichier illisible")
-        if len(octets) > MAX_OCTETS:
-            raise ValueError("document trop lourd (8 Mo au plus)")
+        if len(octets) > MAX_DOCUMENT:
+            raise ValueError("document trop lourd (20 Mo au plus)")
         contenu = _texte_document(octets, suffixe)
         source = nom
         titre = titre or nom
