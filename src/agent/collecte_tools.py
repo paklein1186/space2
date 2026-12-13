@@ -844,6 +844,9 @@ class CollecteToolHandler:
                 self.tiers_lieu_id, self.contributeur_id, champ_id, valeur, confidentiel,
                 campagne_id=self.campagne_id if self.mode_entretien == "campagne" else None,
             )
+            # La présentation publique du lieu (seule envoyée à Changethegame) suit la réponse sans attendre la nuit.
+            from .synthese_differee import planifier_synthese_publique
+            planifier_synthese_publique(self.tiers_lieu_id)
             if champ_id in self._champs_a_confirmer:
                 self._champs_confirmes.add(champ_id)
             if champ_id in ("pays", "region") and valeur:

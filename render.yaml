@@ -39,7 +39,9 @@ services:
       - key: SUPABASE_SERVICE_KEY
         sync: false
 
-  # Rattrapage nocturne des synthèses PUBLIQUES (seule présentation envoyée à ChangeTheGame) :
+  # Rattrapage nocturne des synthèses PUBLIQUES (seule présentation envoyée à ChangeTheGame).
+  # Depuis le 13/12/2026, chaque réponse enregistrée relance la synthèse ~90 s plus tard
+  # (src/agent/synthese_differee.py) ; cette tâche rattrape ce qui a échoué ou a été perdu au redémarrage :
   # sans lui, un lieu publié mais jamais rouvert reste « sans présentation » chez ctg.
   # N'appelle le modèle que pour les lieux publiés dont les réponses publiques ont changé
   # (empreinte), au plus 50 par nuit. Les vecteurs vont dans Supabase (pgvector), pas sur le disque.
