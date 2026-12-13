@@ -28,6 +28,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from dotenv import load_dotenv
 
+from src.agent.synthese_differee import planifier_synthese_publique
 from src.agent.collecte_agent import CollecteAgent, opening_message
 from src.agent.collecte_tools import (
     CODA_CLOTURE_CAMPAGNE,
@@ -1324,12 +1325,14 @@ def _historique_et_moderation(store, lieu, contributeurs_lieu: list, est_admin: 
                         admin_store = _admin_store_or_error()
                         if admin_store:
                             admin_store.set_contributeur_bloque(c.id, False)
+                            planifier_synthese_publique(lieu.id, lieu.nom)
                             st.rerun()
                 else:
                     if st.button(t("moderation.bloquer"), key=f"block_{c.id}"):
                         admin_store = _admin_store_or_error()
                         if admin_store:
                             admin_store.set_contributeur_bloque(c.id, True, bloque_par=user_id)
+                            planifier_synthese_publique(lieu.id, lieu.nom)
                             st.rerun()
 
         st.markdown(f"**{t('moderation.signaler_litige_titre')}**")
@@ -2424,6 +2427,7 @@ def administration_tab(store, user_id: str) -> None:
                     for _, row in edite_notes.iterrows():
                         if pd.notna(row["id"]) and row["texte"] != texte_avant.get(row["id"]):
                             admin_store.update_free_text_note(row["id"], row["texte"])
+                    planifier_synthese_publique(lieu_admin.id, lieu_admin.nom)
                     st.success("Notes mises à jour.")
                     st.rerun()
             else:
@@ -2478,6 +2482,7 @@ def administration_tab(store, user_id: str) -> None:
                         else:
                             nouvelle_valeur = row["valeur"]
                         admin_store.save_answer(lieu_admin.id, row["contributeur_id"], row["champ_id"], nouvelle_valeur)
+                    planifier_synthese_publique(lieu_admin.id, lieu_admin.nom)
                     st.success("Réponses mises à jour.")
                     st.rerun()
             else:
