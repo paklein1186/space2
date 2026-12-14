@@ -291,11 +291,24 @@ def lire(store, user_id: str, conv_id: str, fabrique_agent: Callable = _agent_pa
     return _vue(conv, lieu.nom if lieu else None, _completion(agent), choix_rapide(agent))
 
 
-def repondre(store, user_id: str, conv_id: str, texte: str, fabrique_agent: Callable = _agent_par_defaut) -> dict:
+def _reponses(store, conv: dict, apres_besoins: Optional[Callable]) -> Optional[dict]:
+    """Réponses du lieu avant le tour, seulement si quelqu'un veut comparer (besoins vers ChangeTheGame)."""
+    if apres_besoins is None:
+        return None
+    try:
+        return dict(store.get_answers(conv["tiers_lieu_id"]) or {})
+    except Exception:
+        return None
+
+
+def repondre(store, user_id: str, conv_id: str, texte: str, fabrique_agent: Callable = _agent_par_defaut,
+             apres_besoins: Optional[Callable] = None) -> dict:
+    """apres_besoins(lieu, reponses_avant) : appelé après le tour (src/besoins_ctg.apres_tour)."""
     texte = (texte or "").strip()
     if not texte or len(texte) > 4000:
         raise ValueError("message vide ou trop long")
     conv = _conversation_a_soi(store, user_id, conv_id)
+    avant_reponses = _reponses(store, conv, apres_besoins)
     agent = fabrique_agent(store, conv, user_id)
     avant = _completion(agent)
     reponse = agent.send(texte)
@@ -306,6 +319,8 @@ def repondre(store, user_id: str, conv_id: str, texte: str, fabrique_agent: Call
     lieu = _lieu_par_id(store, conv["tiers_lieu_id"])
     apres = _completion(agent)
     _notifier_mi_chemin(store, conv, avant, apres, lieu.nom if lieu else None)
+    if apres_besoins is not None and avant_reponses is not None:
+        apres_besoins(lieu, avant_reponses)
     return _vue(conv, lieu.nom if lieu else None, apres, choix_rapide(agent))
 
 
@@ -364,11 +379,12 @@ def _valeur_valide(champ: dict, valeur):
 
 
 def repondre_choix(store, user_id: str, conv_id: str, champ_id: str, valeur,
-                   fabrique_agent: Callable = _agent_par_defaut) -> dict:
+                   fabrique_agent: Callable = _agent_par_defaut, apres_besoins: Optional[Callable] = None) -> dict:
     """Réponse rapide (cases, boutons) à LA question à choix en attente — et à aucune autre :
     enregistrée directement, puis l'agent est prévenu pour réagir et enchaîner, exactement comme
     le panneau « Réponse rapide » de l'app (la règle de son prompt évite qu'il la réenregistre)."""
     conv = _conversation_a_soi(store, user_id, conv_id)
+    avant_reponses = _reponses(store, conv, apres_besoins)
     agent = fabrique_agent(store, conv, user_id)
     attendu = choix_rapide(agent)
     if not attendu or attendu["champ_id"] != champ_id:
@@ -390,6 +406,8 @@ def repondre_choix(store, user_id: str, conv_id: str, champ_id: str, valeur,
     lieu = _lieu_par_id(store, conv["tiers_lieu_id"])
     apres = _completion(agent)
     _notifier_mi_chemin(store, conv, avant, apres, lieu.nom if lieu else None)
+    if apres_besoins is not None and avant_reponses is not None:
+        apres_besoins(lieu, avant_reponses)
     return _vue(conv, lieu.nom if lieu else None, apres, choix_rapide(agent))
 
 

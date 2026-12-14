@@ -29,7 +29,7 @@ from datetime import datetime
 from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -348,6 +348,16 @@ class OuvertureEntretien(BaseModel):
     campagne: Optional[str] = Field(default=None, max_length=100)
 
 
+def _besoins_vers_ctg(taches: BackgroundTasks, jeton: Optional[str]):
+    """Nouveaux besoins du lieu proposés à sa guilde ChangeTheGame, après la réponse (src/besoins_ctg.py).
+    None quand c'est fermé (CTG_BESOINS_PROPOSES) : l'entretien ne relit alors rien de plus."""
+    from src import besoins_ctg
+    if not (besoins_ctg.actif() and jeton):
+        return None
+    store = get_store()
+    return lambda lieu, avant: taches.add_task(besoins_ctg.apres_tour, store, lieu, avant, jeton)
+
+
 class MessageEntretien(BaseModel):
     texte: str = Field(min_length=1, max_length=MAX_CARACTERES)
 
@@ -380,10 +390,12 @@ def entretien_lire(conv_id: str, qui: tuple = Depends(personne_ctg)) -> dict:
 
 
 @app.post("/entretien/conversations/{conv_id}/messages", dependencies=[Depends(verifier_lecture)])
-def entretien_repondre(conv_id: str, message: MessageEntretien, qui: tuple = Depends(personne_ctg)) -> dict:
+def entretien_repondre(conv_id: str, message: MessageEntretien, taches: BackgroundTasks,
+                       qui: tuple = Depends(personne_ctg), x_ctg_token: Optional[str] = Header(default=None)) -> dict:
     from src.api import entretien_api as ent
     limiter_debit("site")
-    return _erreurs_entretien(lambda: ent.repondre(get_store(), qui[1], conv_id, message.texte))
+    return _erreurs_entretien(lambda: ent.repondre(get_store(), qui[1], conv_id, message.texte,
+                                                   apres_besoins=_besoins_vers_ctg(taches, x_ctg_token)))
 
 
 class ChoixEntretien(BaseModel):
@@ -392,11 +404,13 @@ class ChoixEntretien(BaseModel):
 
 
 @app.post("/entretien/conversations/{conv_id}/choix", dependencies=[Depends(verifier_lecture)])
-def entretien_choix(conv_id: str, choix: ChoixEntretien, qui: tuple = Depends(personne_ctg)) -> dict:
+def entretien_choix(conv_id: str, choix: ChoixEntretien, taches: BackgroundTasks,
+                    qui: tuple = Depends(personne_ctg), x_ctg_token: Optional[str] = Header(default=None)) -> dict:
     """Réponse rapide à la question à choix en attente (cases, boutons, échelle)."""
     from src.api import entretien_api as ent
     limiter_debit("site")
-    return _erreurs_entretien(lambda: ent.repondre_choix(get_store(), qui[1], conv_id, choix.champ_id, choix.valeur))
+    return _erreurs_entretien(lambda: ent.repondre_choix(get_store(), qui[1], conv_id, choix.champ_id, choix.valeur,
+                                                         apres_besoins=_besoins_vers_ctg(taches, x_ctg_token)))
 
 
 @app.get("/entretien/campagnes", dependencies=[Depends(verifier_lecture)])
